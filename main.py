@@ -1,68 +1,112 @@
-import threading
-import winsound
 import cv2
-import imutils
-import numpy as np
-import mail
+import time
+import threading
+import queue
+import argparse
+from gatekeeper import Gatekeeper
+from detector import Detector
+from database import Database
 
-cap = cv2.VideoCapture(0, cv2.CAP_DSHOW) # 0 is the default camera, if you have more than one camera, you can use 1, 2, 3, etc.
+# Global queue for database logging to prevent blocking the main loop
+db_queue = queue.Queue()
 
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+def db_worker():
+    """Worker thread to handle database insertions."""
+    db = Database()
+    while True:
+        item = db_queue.get()
+        if item is None:
+            break
+        class_id, confidence = item
+        db.log_defect(class_id, confidence)
+        db_queue.task_done()
 
-_, start_frame = cap.read()
-start_frame = imutils.resize(start_frame, width=500)
-start_frame = cv2.cvtColor(start_frame, cv2.COLOR_BGR2GRAY)
-start_frame = cv2.GaussianBlur(start_frame, (21, 21), 0)
+# Start DB worker thread
+db_thread = threading.Thread(target=db_worker, daemon=True)
+db_thread.start()
 
-alarm = False
-alarm_mode = False
-alarm_counter = 0
+def main():
+    parser = argparse.ArgumentParser(description="Hybrid Computer Vision Pipeline")
+    parser.add_argument("--source", type=int, default=0, help="Video source (default: 0)")
+    parser.add_argument("--model", type=str, default="yolov8n.pt", help="YOLO model path")
+    parser.add_argument("--onnx", action="store_true", help="Use ONNX model if available")
+    args = parser.parse_args()
 
-def beep_alarm():
-    global alarm
-    while alarm_mode:
-        print("ALARM")
-        winsound.Beep(2500, 1000)
+    # Initialize components
+    gatekeeper = Gatekeeper()
+    detector = Detector(args.model) 
+    
+    # If ONNX requested and not yet exported, might need to handle that. 
+    # For now, Detector loads what is given. If args.model ends in .onnx, YOLO handles it?
+    # Ultralytics YOLO class handles .pt and .onnx mostly transparently, but let's be explicit if needed.
+    
+    cap = cv2.VideoCapture(args.source)
+    if not cap.isOpened():
+        print("Error: Could not open video source.")
+        return
 
-while True:
-    _, frame = cap.read()
-    frame = imutils.resize(frame, width=500)
+    # Metrics
+    fps_start_time = time.time()
+    frame_count = 0
+    fps = 0
 
-    if alarm_mode:
-        frame_bw = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        frame_bw = cv2.GaussianBlur(frame_bw, (5, 5), 0)
+    print("Pipeline started. Press 'q' to quit.")
 
-        difference = cv2.absdiff(start_frame, frame_bw)
-        threshold = cv2.threshold(difference, 25, 255, cv2.THRESH_BINARY)[1]
-        start_frame = frame_bw
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
 
-        if threshold.sum() > 10000: # This is the sensitivity of the motion detection, you can change this value
-            alarm_counter += 1
-            if alarm_counter > 20:
-                if not alarm:
-                    alarm = True
-                    threading.Thread(target=beep_alarm).start()
-                    threading.Thread(target=mail.send_email, args=(frame, frame, frame, frame, frame)).start()
-        else:
-            if alarm_counter > 0:
-                alarm_counter -= 1
-        cv2.imshow("Cam", threshold)
-    elif not alarm_mode and alarm:
-        black_frame = np.zeros_like(frame)
-        cv2.imshow("Cam", black_frame)
-    else:
-        cv2.imshow("Cam", frame)
+            frame_count += 1
+            current_time = time.time()
+            if current_time - fps_start_time >= 1.0:
+                fps = frame_count / (current_time - fps_start_time)
+                frame_count = 0
+                fps_start_time = current_time
 
-    key_pressed = cv2.waitKey(30)
-    if key_pressed == ord('t'):
-        print("You have activated/deactivated the alarm!")
-        alarm_mode = not alarm_mode
-        alarm_counter = 0
-    elif key_pressed == ord('q'):
-        print("Quitting the program!")
-        alarm_mode = False
-        break
+            # Stage 1: Gatekeeper
+            if gatekeeper.process(frame):
+                # Stage 2: Expert
+                detections = detector.detect(frame)
+                
+                # Draw detections and log
+                for d in detections:
+                    label = f"Class: {d['class']} Conf: {d['conf']:.2f}"
+                    cv2.rectangle(frame, 
+                                  (int(d['box'][0]), int(d['box'][1])), 
+                                  (int(d['box'][2]), int(d['box'][3])), 
+                                  (0, 255, 0), 2)
+                    cv2.putText(frame, label, 
+                                (int(d['box'][0]), int(d['box'][1]) - 10), 
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+                    
+                    # Log to DB via queue
+                    db_queue.put((d['class'], d['conf']))
+                
+                status_text = f"Expert Active | Detections: {len(detections)}"
+                color = (0, 255, 0)
+            else:
+                status_text = "Gatekeeper: No significant motion/clarity"
+                color = (0, 0, 255)
 
-cap.release()
-cv2.destroyAllWindows()
+            # Overlay FPS and Status
+            cv2.putText(frame, f"FPS: {fps:.2f}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+            cv2.putText(frame, status_text, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+
+            cv2.imshow("Hybrid Pipeline", frame)
+
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+
+    except KeyboardInterrupt:
+        print("Stopping...")
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+        # Stop DB worker
+        db_queue.put(None)
+        db_thread.join()
+
+if __name__ == "__main__":
+    main()

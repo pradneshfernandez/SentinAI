@@ -1,50 +1,74 @@
-# Motion Detection Alarm
+# Hybrid Computer Vision Pipeline
 
-This project implements a motion detection alarm system using Python and OpenCV. It starts monitoring the webcam when it is activated and sounds an alarm when motion is detected. It also sends an email notification to the user when motion is detected with few images of the motion. The user can adjust the motion detection sensitivity and the email notification settings.
+A high-performance "Gated Inference" system for Industrial Quality Assurance. This pipeline uses a lightweight OpenCV "Gatekeeper" to filter frames for motion and clarity before triggering a heavyweight YOLOv8 "Expert" detector.
 
-## Features
+## Architecture
 
-- Real-time motion detection using computer vision techniques
-- Adjustable motion detection sensitivity
-- Emergency alarm when motion is detected
-- Send email notification when motion is detected with few images of the motion
-- Simple and intuitive user interface
+1.  **Stage 1: The Gatekeeper** (CPU - OpenCV)
+    *   **Motion Detection**: MOG2 Background Subtraction.
+    *   **Clarity Check**: Laplacian Variance.
+    *   Only frames with detected motion AND sufficient clarity are passed to Stage 2.
 
-## Requirements
+2.  **Stage 2: The Expert** (CPU/Edge - YOLOv8 ONNX)
+    *   **Object Detection**: YOLOv8 Nano (exported to ONNX for speed).
+    *   **Logging**: Detections are logged to an SQLite database asynchronously.
 
-- Python 3.x
-- OpenCV
-- NumPy
-- imutils
-- winsound (for Windows users)
-- Mail (custom module for sending emails)
+3.  **Dashboard** (Streamlit)
+    *   Real-time monitoring of defects and system performance.
+
+## Files
+
+*   `main.py`: Primary pipeline entry point.
+*   `gatekeeper.py`: Stage 1 logic.
+*   `detector.py`: Stage 2 logic and ONNX export.
+*   `database.py`: SQLite logging handler.
+*   `dashboard.py`: Streamlit analytics dashboard.
+*   `benchmark.py`: Performance comparison tool.
 
 ## Installation
 
-1. Clone the repository
+1.  Create a conda environment (optional but recommended):
+    ```bash
+    conda create -n sentinai_env python=3.9
+    conda activate sentinai_env
+    ```
 
-   ```
-   git clone https://github.com/ezhil56x/Motion-Detection-Alarm-OpenCV.git
-   ```
+2.  Install dependencies:
+    ```bash
+    pip install -r requirements.txt
+    ```
 
-2. Install the dependencies
+    *Alternatively, you can install packages manually:*
+    ```bash
+    pip install opencv-python ultralytics onnx onnxruntime streamlit pandas imutils plotly
+    ```
 
-   ```
-   pip install opencv-python numpy imutils
-   ```
+## Usage
 
-3. Configure the email settings in `mail.py`
+### 1. Run the Pipeline
+```bash
+# Run with default settings (Webcam 0, PyTorch model)
+python main.py
 
-   ```
-   sender_email = "your_email_address"
-   sender_password = "your_email_password"
-   recipient_email = "recipient_email_address"
-   ```
+# Run with ONNX model (faster)
+# Note: First run benchmark.py or detector.export_onnx() to generate the file
+python main.py --model yolov8n.onnx
+```
 
-4. Run the application
+### 2. Run the Dashboard
+Open a separate terminal and run:
+```bash
+streamlit run dashboard.py
+```
 
-   ```
-   python main.py
-   ```
+### 3. Run Benchmarks
+To compare PyTorch vs ONNX inference speeds:
+```bash
+python benchmark.py
+```
+This will generate `benchmark_report.md` with the results.
 
-5. A window will appear with the webcam feed. Press 't' to activate/deactivate the motion detection alarm. Press 'q' to quit the application.
+## Key Features
+*   **Threaded Database I/O**: The main video loop is never blocked by database writes.
+*   **Edge Optimization**: Designed to run efficiently on CPU using ONNX Runtime.
+*   **Modular Design**: Components are decoupled for easy maintenance.

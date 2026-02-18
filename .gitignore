@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+sentinai_env/
+
+# IDEs
+.vscode/
+.idea/
+
+# Database
+*.db
+*.sqlite3
+
+# Models
+*.pt
+*.onnx
+
+# Streamlit
+.streamlit/
+
+# Artifacts
+benchmark_report.md
+tests/
